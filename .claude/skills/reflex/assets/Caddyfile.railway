@@ -1,0 +1,40 @@
+# Caddyfile for Railway deployment
+# Serves the static Reflex frontend and proxies API requests to backend
+
+{$RAILWAY_PUBLIC_DOMAIN:localhost} {
+    # Root is the exported static frontend
+    root * /app/.web/public
+
+    # Enable compression
+    encode gzip
+
+    # Handle SPA routing - serve index.html for non-file routes
+    try_files {path} /index.html
+
+    # Proxy API requests to Reflex backend
+    handle_path /api/* {
+        reverse_proxy localhost:8000
+    }
+
+    # Proxy WebSocket connections for Reflex
+    handle_path /_event/* {
+        reverse_proxy localhost:8000 {
+            header_up Upgrade {>Upgrade}
+            header_up Connection {>Connection}
+        }
+    }
+
+    # Health check endpoint
+    handle /health {
+        respond "OK" 200
+    }
+
+    # File server for static assets
+    file_server
+
+    # Logging
+    log {
+        output stdout
+        format console
+    }
+}

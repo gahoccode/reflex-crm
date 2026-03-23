@@ -1,0 +1,56 @@
+# Multi-stage Dockerfile for Render deployment
+# This builds the frontend with Reflex export, then serves with Caddy + backend
+
+FROM python:3.13 AS builder
+
+ENV NEXT_TELEMETRY_DISABLED=1
+ENV NPM_CONFIG_UPDATE_NOTIFIER=false
+ENV NPM_CONFIG_FUND=false
+ENV PIP_DISABLE_PIP_VERSION_CHECK=1
+ENV PYTHONUNBUFFERED=1
+ENV PATH="/app/.venv/bin:$PATH"
+
+WORKDIR /app
+
+# Create virtual environment
+RUN python -m venv /app/.venv
+
+# Install dependencies
+COPY requirements.txt ./
+RUN pip install --no-cache-dir -r requirements.txt
+
+# Initialize Reflex app
+COPY rxconfig.py ./
+RUN reflex init
+
+# Copy application code
+COPY . ./
+
+# Export frontend (static files)
+RUN reflex export --loglevel debug --frontend-only --no-zip
+
+# Final stage - combine backend + frontend
+FROM python:3.13-slim
+
+# Render uses port 10000 by default
+ARG PORT=10000
+ENV PORT=$PORT
+ENV PYTHONUNBUFFERED=1
+ENV PATH="/app/.venv/bin:$PATH"
+
+WORKDIR /app
+
+# Install Caddy web server
+RUN apt-get update && apt-get install -y caddy && rm -rf /var/lib/apt/lists/*
+
+# Copy built artifacts from builder
+COPY --from=builder /app /app
+
+# Copy Caddy configuration
+COPY Caddyfile.render /etc/caddy/Caddyfile
+
+# Expose Render port
+EXPOSE $PORT
+
+# Run both backend (Reflex) and frontend (Caddy) using shell
+CMD sh -c "reflex run --backend-only --env prod & caddy run --config /etc/caddy/Caddyfile"

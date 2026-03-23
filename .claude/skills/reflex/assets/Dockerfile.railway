@@ -1,0 +1,61 @@
+# Multi-stage Dockerfile for Railway deployment
+# This builds the frontend with Reflex export, then serves with Caddy + backend
+
+FROM python:3.13 AS builder
+
+ARG RAILWAY_PUBLIC_DOMAIN
+
+ENV NEXT_TELEMETRY_DISABLED=1
+ENV NPM_CONFIG_UPDATE_NOTIFIER=false
+ENV NPM_CONFIG_FUND=false
+ENV PIP_DISABLE_PIP_VERSION_CHECK=1
+ENV PYTHONUNBUFFERED=1
+ENV PATH="/app/.venv/bin:$PATH"
+
+WORKDIR /app
+
+# Create virtual environment
+RUN python -m venv /app/.venv
+
+# Install dependencies
+COPY requirements.txt ./
+RUN pip install --no-cache-dir -r requirements.txt
+
+# Initialize Reflex app
+COPY rxconfig.py ./
+RUN reflex init
+
+# Copy application code
+COPY . ./
+
+# Export frontend (static files)
+RUN reflex export --loglevel debug --frontend-only --no-zip
+
+# Caddy server stage
+FROM caddy:2.11 AS caddy
+
+COPY Caddyfile /etc/caddy/Caddyfile
+RUN caddy fmt --overwrite /etc/caddy/Caddyfile
+
+# Final stage - combine backend + frontend
+FROM python:3.13-slim
+
+ARG RAILWAY_PUBLIC_DOMAIN
+
+ENV PYTHONUNBUFFERED=1
+ENV PATH="/app/.venv/bin:$PATH"
+
+WORKDIR /app
+
+# Copy built artifacts
+COPY --from=builder /app /app
+COPY --from=caddy /etc/caddy/Caddyfile /etc/caddy/Caddyfile
+COPY --from=caddy /usr/bin/caddy /usr/bin/caddy
+
+# Copy parallel utility for running both processes
+COPY --from=harnesscommunity/base /usr/bin/parallel /usr/bin/parallel
+
+# Run both backend (Reflex) and frontend (Caddy) in parallel
+CMD parallel --ungroup --halt now,fail=1 ::: \
+    "reflex run --backend-only --env prod" \
+    "caddy run --config /etc/caddy/Caddyfile 2>&1"
